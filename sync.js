@@ -21,7 +21,7 @@ async function setup(quiet){
 const seal=async t=>{const i=crypto.getRandomValues(new Uint8Array(12)),c=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv:i},cred.key,te.encode(t)));return JSON.stringify({i:b64(i),c:b64(c)})};
 const unseal=async s=>{const o=JSON.parse(s);return td.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:ub(o.i)},cred.key,ub(o.c)))};
 const api=async(q,o={})=>{const r=await fetch('/api/sync'+q,{...o,headers:{'x-token':cred.tok,...o.headers}});if(r.status===401)throw Error('Sandi sinkron salah');if(!r.ok&&r.status!==409)throw Error('Server '+r.status);return r};
-const snap=()=>JSON.parse(JSON.stringify({d:st.d,L:st.L,tb:st.tb||{},nt:st.notes||[],ntb:st.ntb||{},set:{targets:st.set.targets,tgtHadir:st.set.tgtHadir}}));
+const snap=()=>JSON.parse(JSON.stringify({d:st.d,L:st.L,tb:st.tb||{},nt:st.notes||[],ntb:st.ntb||{},lg:st.lg||[],rs:st.rs||0,set:{targets:st.set.targets,tgtHadir:st.set.tgtHadir}}));
 // bentuk baku supaya urutan data tidak dianggap perubahan
 const canon=v=>Array.isArray(v)?'['+v.map(canon).sort().join()+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canon(v[k])).join()+'}':JSON.stringify(v)||'null';
 async function files(){
@@ -39,6 +39,7 @@ async function run(){
   const lk=document.querySelector('#lk'),sh=document.querySelector('#sheet');
   const ready=typeof mergeS==='function'&&!(lk&&lk.classList.contains('on'));
   btn.hidden=!ready;
+  if(ready){guard();extend()}
   if(!ready||busy||(sh&&sh.classList.contains('on')))return;
   if(!cred)return say('Aktifkan sinkron');
   busy=true;
@@ -47,10 +48,13 @@ async function run(){
     if(r.status!==204){
       remote=JSON.parse(await unseal(await r.text()));
       if(sh.classList.contains('on'))return;
-      const before=canon(snap());mergeS(JSON.parse(JSON.stringify(remote)));
+      const before=canon(snap()),r2=JSON.parse(JSON.stringify(remote)),rr=r2.rs||0,lr=st.rs||0;
+      if(rr>lr){for(const k in st.d)st.d[k].splice(0,st.d[k].length,...(r2.d[k]||[]));
+        Object.assign(st,{rs:rr,notes:r2.nt||[],lg:r2.lg||[],tb:r2.tb||{},ntb:r2.ntb||{}});st.set.done={};Object.assign(st.set,r2.set)}
+      else if(rr===lr){mergeS(r2);mergeLg(r2.lg)}
       if(canon(snap())!==before){window._dev=1;save();window._dev=0;render()}
     }
-    await publishUsers();guard();
+    await publishUsers();
     const me=window.vMe&&vMe(),view=me&&me.role!=='admin'&&!me.input,mine=snap();
     if(!view&&(!remote||canon(mine)!==canon(remote))){
       const p=await api('',{method:'PUT',headers:etag?{'x-match':etag}:{},body:await seal(JSON.stringify(mine))});
@@ -82,13 +86,16 @@ async function pullUsers(){
   }catch(e){}
 }
 // perangkat baru: tidak ada "Buat akun", hanya aktivasi
-if(!LS.getItem('pr_auth')){
+if(!LS.getItem('pr_auth')&&!LS.getItem('pr_first')){
   const L=document.querySelector('#lk');
   L.innerHTML='<div style="font-size:44px">🔒</div><h3>Aktivasi perangkat</h3><p style="max-width:280px;text-align:center">Hanya untuk user terdaftar. Minta admin memasukkan sandi sinkron.</p><small id=aerr style="color:#d33;text-align:center;max-width:280px"></small><button class=pri id=ago>Masukkan sandi</button>';
   L.classList.add('on');
   document.querySelector('#ago').onclick=async()=>{const er=document.querySelector('#aerr');er.textContent='';
     try{cred=null;if(!await setup(true))return;
-      const c=await getUsers();if(!c){er.textContent='Daftar user belum ada. Buka dulu aplikasi di perangkat utama.';return}
+      const c=await getUsers();if(!c){
+        // aplikasi yang benar-benar baru: boleh membuat admin pertama
+        if((await api('')).status===204&&confirm('Aplikasi ini masih kosong. Jadikan perangkat ini perangkat utama dan buat akun admin pertama?')){LS.setItem('pr_first','1');LS.setItem('pr_master','1');location.reload();return}
+        er.textContent='Daftar user belum ada. Buka dulu aplikasi di perangkat utama.';return}
       LS.setItem('pr_auth',JSON.stringify({users:c.users,devs:c.devs}));LS.setItem('pr_cloud','1');location.reload();
     }catch(e){er.textContent='Sandi salah atau tidak ada internet'}};
 }
@@ -109,16 +116,29 @@ window.vput=v=>{const m=who();
       setTimeout(()=>{render();alert('Akunmu tidak punya izin: '+PERM[no])});return}
   }
   baseput(v)};
+function mergeLg(l){
+  const key=e=>e.t+'|'+e.id+'|'+e.a,all=new Map((st.lg||[]).map(e=>[key(e),e]));
+  (l||[]).forEach(e=>all.has(key(e))||all.set(key(e),e));
+  st.lg=[...all.values()].sort((a,b)=>b.t-a.t).slice(0,300);
+}
+const wrap=(f,make)=>{const fn=window[f];if(typeof fn!=='function'||(fn.w&&fn.w[f]))return;const w=make(fn);w.w={...fn.w,[f]:1};w.g=fn.g;window[f]=w};
+function extend(){
+  // catat siapa dan perangkat apa di Riwayat bawaan
+  wrap('logA',fn=>function(...a){const top=(st.lg||[])[0];fn.apply(this,a);const e=(st.lg||[])[0];
+    if(e&&e!==top){const m=who(),A=JSON.parse(LS.getItem('pr_auth')||'{}'),c=st.dv||(st.set&&st.set.dv)||'?';
+      e.ch=[...(e.ch||[]),'Oleh '+(m?m.u:'?')+' · '+((A.devs||[]).find(d=>d[1]===c)||[c])[0]]}});
+  wrap('vExp',fn=>function(){const m=who();return fn()+(m&&m.role==='admin'&&!LS.getItem('pr_cloud')?'<div class=it style="display:block"><b>👥 Hak akses user</b><p><button class=pri onclick="openAkses()">Atur akses</button></p></div>':'')});
+  wrap('rstGo',fn=>function(){const ok=document.querySelector('#rk').value.trim().toUpperCase()==='HAPUS'&&can('rst');fn.apply(this,arguments);
+    if(ok){st.rs=Date.now();window._dev=1;save();window._dev=0;run()}});
+}
 function guard(){
   const G={exp:['expData','expH','expJ','expX','cpAll','cpS'],imp:['impJ','impM','impPdf','impX','impXL'],rst:['rstAll','rstGo','jpReset','jpUndo','jpFromLog']};
   for(const p in G)for(const f of G[p]){const fn=window[f];if(typeof fn!=='function'||fn.g)continue;
     const w=function(...a){if(!can(p))return alert('Akunmu tidak punya izin: '+PERM[p]);return fn.apply(this,a)};w.g=1;window[f]=w}
 }
 const esc2=t=>String(t).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
-const ab=document.createElement('button');ab.textContent='👥 Akses';ab.hidden=true;
-ab.style.cssText='position:fixed;left:12px;bottom:100px;z-index:45;font-size:15px;font-weight:700;padding:10px 16px;border-radius:24px;background:#e5679a;color:#fff;border:0';document.body.appendChild(ab);
-setInterval(()=>{const m=who(),lk=document.querySelector('#lk');ab.hidden=!(m&&m.role==='admin'&&!LS.getItem('pr_cloud')&&!lk.classList.contains('on'))},1000);
-ab.onclick=()=>{
+const ab={};
+window.openAkses=()=>{
   if(!cred)return alert('Aktifkan sinkron dulu');
   if(!LS.getItem('pr_master')){if(!confirm('Jadikan perangkat INI perangkat utama? Daftar user di sini akan dipakai semua perangkat.'))return;
     LS.setItem('pr_master','1');LS.setItem('pr_uid',LS.getItem('pr_uid')||hex(crypto.getRandomValues(new Uint8Array(8))))}
@@ -152,8 +172,8 @@ function fixDev(){
 }
 ['input','click','keydown','focusout'].forEach(t=>document.addEventListener(t,fixDev,true));setInterval(fixDev,500);
 btn.onclick=()=>cred?run():setup();btn.hidden=true;document.body.appendChild(btn);
-if(LS.getItem('pr_auth'))kv('readonly').then(async c=>{cred=c;await pullUsers();run()});
-setInterval(run,20000);setInterval(()=>{const sh=document.querySelector('#sheet');if(!(sh&&sh.classList.contains('on')))pullUsers()},30000);addEventListener('online',run);document.addEventListener('visibilitychange',run);
+if(LS.getItem('pr_auth')||LS.getItem('pr_first'))kv('readonly').then(async c=>{cred=c;await pullUsers();run()});
+setInterval(run,20000);setInterval(()=>{const lk=document.querySelector('#lk');if(typeof mergeS==='function'&&!lk.classList.contains('on')){guard();extend()}},1000);setInterval(()=>{const sh=document.querySelector('#sheet');if(!(sh&&sh.classList.contains('on')))pullUsers()},30000);addEventListener('online',run);document.addEventListener('visibilitychange',run);
 if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js');
 })();
 // pindahkan lencana Netlify ke kanan atas, paling atas
